@@ -13,10 +13,23 @@ const { GoogleGenerativeAI } = require('@google/generative-ai');
 // Fetch user context for meal plan generation
 const fetchUserContext = async (userId) => {
   const defaults = {
-    goals: { daily_calorie_target: null, daily_protein_target_g: null, daily_carbs_target_g: null,
-      daily_fat_target_g: null, glycemic_load_low_threshold: 10, glycemic_load_medium_threshold: 19,
-      preferred_language: 'am', goal_focus: 'maintenance' },
-    healthProfile: { age: null, gender: null, height_cm: null, weight_kg: null, activity_level: 'moderate' }
+    goals: {
+      daily_calorie_target: null,
+      daily_protein_target_g: null,
+      daily_carbs_target_g: null,
+      daily_fat_target_g: null,
+      glycemic_load_low_threshold: 10,
+      glycemic_load_medium_threshold: 19,
+      preferred_language: 'am',
+      goal_focus: 'maintenance'
+    },
+    healthProfile: {
+      age: null,
+      gender: null,
+      height_cm: null,
+      weight_kg: null,
+      activity_level: 'moderate'
+    }
   };
 
   try {
@@ -31,35 +44,62 @@ const fetchUserContext = async (userId) => {
 
   let recentMeals = [];
   try {
-    const m = await query(`SELECT meal_type, food_name, calories FROM user_meals WHERE user_id = $1 AND logged_at >= NOW() - INTERVAL '7 days' ORDER BY logged_at DESC LIMIT 20`, [userId]);
+    const m = await query(
+      `SELECT meal_type, food_name, calories FROM user_meals WHERE user_id = $1 AND logged_at >= NOW() - INTERVAL '7 days' ORDER BY logged_at DESC LIMIT 20`,
+      [userId]
+    );
     recentMeals = m.rows;
   } catch (_) {}
 
   let foods = [];
   try {
-    const f = await query(`SELECT id, name, calories, protein_g, carbs_g, fat_g, serving_size FROM food_items ORDER BY name->>'en' LIMIT 50`);
+    const f = await query(`
+      SELECT
+        id,
+        COALESCE(name_am, name_en) AS name,
+        name_en,
+        name_am,
+        calories_per_100g AS calories,
+        protein_g,
+        carbs_g,
+        fat_g,
+        '100g' AS serving_size
+      FROM foods
+      ORDER BY name_en ASC
+      LIMIT 50
+    `);
     foods = f.rows;
   } catch (_) {}
 
-  return { goals: defaults.goals, healthProfile: defaults.healthProfile, recentMeals, availableFoods: foods };
+  return {
+    goals: defaults.goals,
+    healthProfile: defaults.healthProfile,
+    recentMeals,
+    availableFoods: foods
+  };
 };
 
 // Construct culturally-aware, clinically guarded prompt for Gemini AI meal plan generation
 const constructMealPlanPrompt = (userContext, planDate, isFastingDay = false, requestedLang = 'am') => {
   const { goals, healthProfile, recentMeals, availableFoods } = userContext;
-  const foodsList = availableFoods.map(f => ({
-    id: f.id, name: f.name, calories: f.calories,
-    protein_g: f.protein_g, carbs_g: f.carbs_g, fat_g: f.fat_g
+  const foodsList = availableFoods.map((f) => ({
+    id: f.id,
+    name: f.name,
+    calories: f.calories,
+    protein_g: f.protein_g,
+    carbs_g: f.carbs_g,
+    fat_g: f.fat_g
   }));
   const mealStyle = isFastingDay
     ? 'FASTING_COMPLIANT (100% plant-based/vegan - Ethiopian Orthodox fasting / የጾም ቀን)'
     : 'BALANCED (incorporating complete proteins and local staples)';
 
   const lang = requestedLang || goals.preferred_language || 'am';
-  
-  const languageInstruction = lang === 'am'
-    ? "CRITICAL LANGUAGE RULE: Write ALL food titles (food_name), descriptions, ingredient items (ingredients), and step-by-step instructions (instructions) 100% in authentic Amharic script (አማርኛ). Do NOT write ingredients or steps in English."
-    : "Language Requirement: Write food names, ingredients, and step-by-step instructions in English.";
+
+  const languageInstruction =
+    lang === 'am'
+      ? 'CRITICAL LANGUAGE RULE: Write ALL food titles (food_name), descriptions, ingredient items (ingredients), and step-by-step instructions (instructions) 100% in authentic Amharic script (አማርኛ). Do NOT write ingredients or steps in English.'
+      : 'Language Requirement: Write food names, ingredients, and step-by-step instructions in English.';
 
   return `You are an expert clinical nutritionist and metabolic health AI engine specializing in Ethiopian cuisine.
 Date: ${planDate}${isFastingDay ? '\n⚠️ CRITICAL FASTING DAY (የጾም ቀን) - all generated meals must be 100% plant-based, with absolutely zero animal products, dairy, or eggs.' : ''}
@@ -80,7 +120,7 @@ Date: ${planDate}${isFastingDay ? '\n⚠️ CRITICAL FASTING DAY (የጾም ቀ�
 ${JSON.stringify(foodsList, null, 2)}
 
 ## RECENT MEALS
-${recentMeals.length > 0 ? recentMeals.slice(0, 5).map(m => `- ${m.meal_type}:${m.food_name}`).join('\n') : 'None'}
+${recentMeals.length > 0 ? recentMeals.slice(0, 5).map((m) => `- ${m.meal_type}:${m.food_name}`).join('\n') : 'None'}
 
 ## TASK
 Generate a daily meal plan (${mealStyle}) with breakfast, lunch, dinner, and snack.
@@ -154,7 +194,13 @@ Return ONLY strict JSON without markdown formatting or code blocks.`;
 };
 
 // Robust AI Content Generation with Automatic Retries & Model Fallbacks
-const generateWithRetry = async (genAI, prompt, primaryModelName = 'gemini-2.5-flash', fallbackModelName = 'gemini-1.5-flash', maxRetries = 3) => {
+const generateWithRetry = async (
+  genAI,
+  prompt,
+  primaryModelName = 'gemini-2.5-flash',
+  fallbackModelName = 'gemini-1.5-flash',
+  maxRetries = 3
+) => {
   const modelsToTry = [primaryModelName, fallbackModelName];
 
   for (const modelName of modelsToTry) {
@@ -167,15 +213,20 @@ const generateWithRetry = async (genAI, prompt, primaryModelName = 'gemini-2.5-f
       } catch (error) {
         attempts++;
         const errStr = error.message || '';
-        const isTransient = errStr.includes('503') || errStr.includes('429') || errStr.includes('high demand') || errStr.includes('Overloaded') || errStr.includes('Service Unavailable');
+        const isTransient =
+          errStr.includes('503') ||
+          errStr.includes('429') ||
+          errStr.includes('high demand') ||
+          errStr.includes('Overloaded') ||
+          errStr.includes('Service Unavailable');
 
         if (isTransient && attempts < maxRetries) {
-          const delay = Math.pow(2, attempts) * 1000; // Exponential backoff: 2s, 4s, 8s
+          const delay = Math.pow(2, attempts) * 1000;
           console.warn(`⚠️ [Gemini API] Model ${modelName} overloaded (Attempt ${attempts}/${maxRetries}). Retrying in ${delay}ms...`);
-          await new Promise(resolve => setTimeout(resolve, delay));
+          await new Promise((resolve) => setTimeout(resolve, delay));
         } else if (!isTransient || attempts >= maxRetries) {
           console.warn(`❌ [Gemini API] Model ${modelName} failed or exhausted retries: ${errStr}`);
-          break; // Try next model in fallback list
+          break;
         }
       }
     }
@@ -186,7 +237,8 @@ const generateWithRetry = async (genAI, prompt, primaryModelName = 'gemini-2.5-f
 // Parse & validate AI response JSON
 const parseAiResponse = (responseText) => {
   try {
-    let cleaned = responseText.trim()
+    const cleaned = responseText
+      .trim()
       .replace(/^```json\n?/, '')
       .replace(/^```\n?/, '')
       .replace(/\n?```$/, '')
@@ -204,13 +256,13 @@ const parseAiResponse = (responseText) => {
       if (!validTypes.includes(meal.meal_type)) {
         throw new Error(`Invalid meal_type: ${meal.meal_type}`);
       }
-      
-      const parsedIngredients = Array.isArray(meal.ingredients) 
-        ? meal.ingredients.map(e => String(e).trim()).filter(e => e.length > 0)
+
+      const parsedIngredients = Array.isArray(meal.ingredients)
+        ? meal.ingredients.map((e) => String(e).trim()).filter((e) => e.length > 0)
         : [];
 
-      const parsedInstructions = Array.isArray(meal.instructions) 
-        ? meal.instructions.map(e => String(e).trim()).filter(e => e.length > 0)
+      const parsedInstructions = Array.isArray(meal.instructions)
+        ? meal.instructions.map((e) => String(e).trim()).filter((e) => e.length > 0)
         : [];
 
       validatedMeals.push({
@@ -237,9 +289,7 @@ const parseAiResponse = (responseText) => {
       meals: validatedMeals
     };
   } catch (error) {
-    throw error instanceof SyntaxError
-      ? new Error(`JSON parse error: ${error.message}`)
-      : error;
+    throw error instanceof SyntaxError ? new Error(`JSON parse error: ${error.message}`) : error;
   }
 };
 
@@ -251,20 +301,31 @@ const insertMealPlanRows = async (userId, planDate, mealPlan) => {
     const insertedMeals = [];
 
     for (const meal of mealPlan.meals) {
-      const result = await client.query(`
+      const result = await client.query(
+        `
         INSERT INTO meal_plans (
           user_id, plan_date, meal_type, recipe_id, food_name, glycemic_load,
           calories, macronutrients, is_fasting_meal, recommendation_source, description, ingredients, instructions
         )
         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
         RETURNING id, user_id, plan_date, meal_type, recipe_id, food_name, glycemic_load, calories, macronutrients, is_fasting_meal, recommendation_source, description, ingredients, instructions, created_at
-      `, [
-        userId, planDate, meal.meal_type, meal.recipe_id || null,
-        meal.food_name, meal.glycemic_load, meal.calories,
-        JSON.stringify(meal.macronutrients), mealPlan.is_fasting_meal,
-        mealPlan.recommendation_source, meal.description,
-        JSON.stringify(meal.ingredients), JSON.stringify(meal.instructions)
-      ]);
+      `,
+        [
+          userId,
+          planDate,
+          meal.meal_type,
+          meal.recipe_id || null,
+          meal.food_name,
+          meal.glycemic_load,
+          meal.calories,
+          JSON.stringify(meal.macronutrients),
+          mealPlan.is_fasting_meal,
+          mealPlan.recommendation_source,
+          meal.description,
+          JSON.stringify(meal.ingredients),
+          JSON.stringify(meal.instructions)
+        ]
+      );
       insertedMeals.push(result.rows[0]);
     }
 
@@ -299,7 +360,6 @@ const generateMealPlan = async (req, res, next) => {
       }
       planDate = plan_date;
     } else {
-      // Use local date instead of UTC toISOString() to prevent timezone drift
       const now = new Date();
       const year = now.getFullYear();
       const month = String(now.getMonth() + 1).padStart(2, '0');
@@ -309,7 +369,7 @@ const generateMealPlan = async (req, res, next) => {
 
     const userContext = await fetchUserContext(userId);
     const requestedLanguage = language || userContext.goals.preferred_language || 'am';
-    
+
     const prompt = constructMealPlanPrompt(userContext, planDate, is_fasting_day, requestedLanguage);
 
     const apiKey = process.env.GEMINI_API_KEY?.trim();
@@ -337,8 +397,10 @@ const generateMealPlan = async (req, res, next) => {
     const insertedMeals = await insertMealPlanRows(userId, planDate, mealPlan);
 
     return res.status(201).json({
-      success: true, message: 'Meal plan generated and saved',
-      plan_date: planDate, is_fasting_meal: mealPlan.is_fasting_meal,
+      success: true,
+      message: 'Meal plan generated and saved',
+      plan_date: planDate,
+      is_fasting_meal: mealPlan.is_fasting_meal,
       recommendation_source: mealPlan.recommendation_source,
       meals: insertedMeals,
       summary: {
@@ -358,17 +420,28 @@ const getMealPlans = async (req, res, next) => {
     const userId = req.user.id;
     const { start_date, end_date, limit = 50 } = req.query;
 
-    let where = ['user_id = $1'], values = [userId], idx = 2;
-    if (start_date) { where.push(`plan_date >= $${idx++}`); values.push(start_date); }
-    if (end_date) { where.push(`plan_date <= $${idx++}`); values.push(end_date); }
+    const where = ['user_id = $1'];
+    const values = [userId];
+    let idx = 2;
+    if (start_date) {
+      where.push(`plan_date >= $${idx++}`);
+      values.push(start_date);
+    }
+    if (end_date) {
+      where.push(`plan_date <= $${idx++}`);
+      values.push(end_date);
+    }
     values.push(parseInt(limit, 10));
 
-    const result = await query(`
+    const result = await query(
+      `
       SELECT id, plan_date, meal_type, recipe_id, food_name, glycemic_load, calories, macronutrients, is_fasting_meal, recommendation_source, description, ingredients, instructions, created_at, updated_at
       FROM meal_plans WHERE ${where.join(' AND ')}
       ORDER BY plan_date DESC, CASE meal_type WHEN 'breakfast' THEN 1 WHEN 'lunch' THEN 2 WHEN 'dinner' THEN 3 WHEN 'snack' THEN 4 END
       LIMIT $${idx}
-    `, values);
+    `,
+      values
+    );
 
     return res.status(200).json({ meal_plans: result.rows, count: result.rows.length });
   } catch (error) {
@@ -387,7 +460,10 @@ const deleteMealPlan = async (req, res, next) => {
       return res.status(400).json({ error: 'Invalid input', message: 'Invalid meal plan ID' });
     }
 
-    const result = await query('DELETE FROM meal_plans WHERE id = $1 AND user_id = $2 RETURNING id, plan_date, meal_type', [idNum, userId]);
+    const result = await query(
+      'DELETE FROM meal_plans WHERE id = $1 AND user_id = $2 RETURNING id, plan_date, meal_type',
+      [idNum, userId]
+    );
 
     if (result.rows.length === 0) {
       return res.status(404).json({ error: 'Not Found', message: 'Meal plan not found or does not belong to user' });
@@ -400,6 +476,12 @@ const deleteMealPlan = async (req, res, next) => {
 };
 
 module.exports = {
-  generateMealPlan, getMealPlans, deleteMealPlan,
-  fetchUserContext, constructMealPlanPrompt, parseAiResponse, insertMealPlanRows, generateWithRetry
+  generateMealPlan,
+  getMealPlans,
+  deleteMealPlan,
+  fetchUserContext,
+  constructMealPlanPrompt,
+  parseAiResponse,
+  insertMealPlanRows,
+  generateWithRetry
 };
