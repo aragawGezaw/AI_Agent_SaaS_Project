@@ -6,25 +6,25 @@ import 'subscription_error_interceptor.dart';
 /// Exception thrown when an HTTP request fails with a non-2xx status code.
 class HttpException extends DioException {
   HttpException(String message, [int? statusCode])
-      : super(
+    : super(
+        requestOptions: RequestOptions(path: ''),
+        type: DioExceptionType.badResponse,
+        message: message,
+        response: Response(
           requestOptions: RequestOptions(path: ''),
-          type: DioExceptionType.badResponse,
-          message: message,
-          response: Response(
-            requestOptions: RequestOptions(path: ''),
-            statusCode: statusCode,
-          ),
-        );
+          statusCode: statusCode,
+        ),
+      );
 }
 
 /// Exception thrown when the user is not authenticated (401).
 class UnauthorizedException extends DioException {
   UnauthorizedException(String message)
-      : super(
-          requestOptions: RequestOptions(path: ''),
-          type: DioExceptionType.badResponse,
-          message: message,
-        );
+    : super(
+        requestOptions: RequestOptions(path: ''),
+        type: DioExceptionType.badResponse,
+        message: message,
+      );
 }
 
 /// Singleton Dio client configured with base URL, interceptors, and error handling.
@@ -42,7 +42,7 @@ class ApiClient {
   ApiClient._internal() {
     _dio = Dio(
       BaseOptions(
-        baseUrl: 'http://localhost:5000/api',
+        baseUrl: 'https://smart-nutrition-backend-jm6a.onrender.com/api',
         connectTimeout: const Duration(seconds: 30),
         receiveTimeout: const Duration(seconds: 30),
         sendTimeout: const Duration(seconds: 30),

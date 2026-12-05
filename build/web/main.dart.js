@@ -50967,7 +50967,7 @@ A.a3v.prototype={}
 A.Ut.prototype={}
 A.a0B.prototype={}
 A.afj.prototype={
-afs(){var s,r="application/json",q=A.baa("http://localhost:5000/api",B.i2,A.am(["Content-Type",r,"Accept",r],t.N,t.z),B.i2,B.i2),p=new A.UW(A.b([B.Ou],t.i6))
+afs(){var s,r="application/json",q=A.baa("https://smart-nutrition-backend-jm6a.onrender.com/api",B.i2,A.am(["Content-Type",r,"Accept",r],t.N,t.z),B.i2,B.i2),p=new A.UW(A.b([B.Ou],t.i6))
 p.T(p,B.a1h)
 s=new A.aiX($,p,$,new A.amB(51200),!1)
 s.a45$=q
